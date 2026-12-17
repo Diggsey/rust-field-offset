@@ -410,6 +410,7 @@ macro_rules! offset_of {
 #[cfg(test)]
 mod tests {
     // Example structs
+    #[allow(dead_code)]
     #[derive(Debug)]
     struct Foo {
         a: u32,
@@ -417,12 +418,14 @@ mod tests {
         c: bool,
     }
 
+    #[allow(dead_code)]
     #[derive(Debug)]
     struct Bar {
         x: u32,
         y: Foo,
     }
 
+    #[allow(dead_code)]
     #[derive(Debug)]
     struct Tuple(i32, f64);
 
