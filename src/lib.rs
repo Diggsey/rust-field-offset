@@ -90,7 +90,7 @@ impl<T, U> FieldOffset<T, U, NotPinned> {
     pub unsafe fn new<F: FnOnce(*const T) -> *const U>(f: F) -> Self {
         let offset = Self::with_uninit_ptr(|base_ptr| {
             let field_ptr = f(base_ptr);
-            (field_ptr as usize).wrapping_sub(base_ptr as usize)
+            field_ptr.addr().wrapping_sub(base_ptr.addr())
         });
 
         // Construct an instance using the offset
@@ -123,12 +123,12 @@ impl<T, U, PinFlag> FieldOffset<T, U, PinFlag> {
     /// Apply the field offset to a native pointer.
     #[inline]
     pub fn apply_ptr(self, x: *const T) -> *const U {
-        ((x as usize) + self.0) as *const U
+        x.wrapping_byte_add(self.0).cast()
     }
     /// Apply the field offset to a native mutable pointer.
     #[inline]
     pub fn apply_ptr_mut(self, x: *mut T) -> *mut U {
-        ((x as usize) + self.0) as *mut U
+        x.wrapping_byte_add(self.0).cast()
     }
     /// Apply the field offset to a reference.
     ///
@@ -197,7 +197,7 @@ impl<T, U, PinFlag> FieldOffset<T, U, PinFlag> {
     /// location, due to the presence of other live references.
     #[inline]
     pub unsafe fn unapply_ptr(self, x: *const U) -> *const T {
-        ((x as usize) - self.0) as *const T
+        x.wrapping_byte_sub(self.0).cast()
     }
     /// Unapply the field offset to a native mutable pointer.
     ///
@@ -213,7 +213,7 @@ impl<T, U, PinFlag> FieldOffset<T, U, PinFlag> {
     /// location, due to the presence of other live references.
     #[inline]
     pub unsafe fn unapply_ptr_mut(self, x: *mut U) -> *mut T {
-        ((x as usize) - self.0) as *mut T
+        x.wrapping_byte_sub(self.0).cast()
     }
     /// Unapply the field offset to a reference.
     ///
@@ -453,6 +453,24 @@ mod tests {
             *y = 42.0;
         }
         assert_eq!(x.b, 42.0);
+    }
+
+    #[test]
+    fn test_unapply_ptr() {
+        let foo_b = offset_of!(Foo => b);
+        let mut x = Foo {
+            a: 1,
+            b: 2.0,
+            c: false,
+        };
+        let x_ptr: *mut Foo = &mut x;
+        let b_ptr = foo_b.apply_ptr_mut(x_ptr);
+        unsafe {
+            let y = foo_b.unapply_ptr_mut(b_ptr);
+            assert_eq!(y, x_ptr);
+            (*y).a = 3;
+            assert_eq!((*foo_b.unapply_ptr(b_ptr)).a, 3);
+        }
     }
 
     #[test]
