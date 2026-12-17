@@ -144,14 +144,52 @@ impl<T, U, PinFlag> FieldOffset<T, U, PinFlag> {
         ((x as usize) + self.0) as *mut U
     }
     /// Apply the field offset to a reference.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the resulting reference would not be correctly aligned for
+    /// `U`. This can only happen when [`preserves_alignment`] returns `false`,
+    /// for example for a field of a `#[repr(packed)]` struct.
+    ///
+    /// [`preserves_alignment`]: #method.preserves_alignment
     #[inline]
     pub fn apply<'a>(self, x: &'a T) -> &'a U {
-        unsafe { &*self.apply_ptr(x) }
+        let ptr = self.apply_ptr(x);
+        assert_aligned(ptr);
+        unsafe { &*ptr }
     }
     /// Apply the field offset to a mutable reference.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the resulting reference would not be correctly aligned for
+    /// `U`. This can only happen when [`preserves_alignment`] returns `false`,
+    /// for example for a field of a `#[repr(packed)]` struct.
+    ///
+    /// [`preserves_alignment`]: #method.preserves_alignment
     #[inline]
     pub fn apply_mut<'a>(self, x: &'a mut T) -> &'a mut U {
-        unsafe { &mut *self.apply_ptr_mut(x) }
+        let ptr = self.apply_ptr_mut(x);
+        assert_aligned(ptr);
+        unsafe { &mut *ptr }
+    }
+    /// Returns `true` if applying this field offset to any correctly aligned
+    /// `T` always produces a correctly aligned `U`, in which case [`apply`]
+    /// and [`apply_mut`] never panic.
+    ///
+    /// That requires both `align_of::<T>() >= align_of::<U>()` and the byte
+    /// offset to be a multiple of `align_of::<U>()`. It holds for any field
+    /// reached without passing through a `#[repr(packed)]` struct, but may
+    /// not hold for one that does.
+    ///
+    /// [`apply`]: #method.apply
+    /// [`apply_mut`]: #method.apply_mut
+    #[inline]
+    #[allow(clippy::manual_is_multiple_of)] // needs Rust 1.87
+    pub const fn preserves_alignment(self) -> bool {
+        // `&` rather than `&&`: short-circuiting is not allowed in a
+        // `const fn` before Rust 1.46.
+        (mem::align_of::<T>() >= mem::align_of::<U>()) & (self.0 % mem::align_of::<U>() == 0)
     }
     /// Get the raw byte offset for this field offset.
     #[inline]
@@ -272,6 +310,15 @@ impl<T, U> FieldOffset<T, U, AllowPin> {
     }
 }
 
+#[inline]
+#[allow(clippy::manual_is_multiple_of)] // needs Rust 1.87
+fn assert_aligned<U>(ptr: *const U) {
+    assert!(
+        ptr as usize % mem::align_of::<U>() == 0,
+        "field offset would produce a misaligned reference"
+    );
+}
+
 impl<T, U> From<FieldOffset<T, U, AllowPin>> for FieldOffset<T, U, NotPinned> {
     fn from(other: FieldOffset<T, U, AllowPin>) -> Self {
         other.as_unpinned_projection()
@@ -357,6 +404,10 @@ impl<T, U, Flag> Clone for FieldOffset<T, U, Flag> {
 /// assert_eq!(offset_of!(Foo => bar: Bar => x).get_byte_offset(), 5);
 /// # }
 /// ```
+///
+/// Fields of `#[repr(packed)]` structs are supported, but may be misaligned:
+/// `apply` and `apply_mut` panic rather than produce a misaligned reference.
+/// See `FieldOffset::preserves_alignment`.
 #[macro_export]
 macro_rules! offset_of {
     ($t: path => $f: tt) => {{
@@ -524,5 +575,79 @@ mod tests {
         let bar_y_pin = unsafe { offset_of!(Bar => y).as_pinned_projection() };
         *(bar_y_pin + foo_b_pin).apply_pin_mut(x.as_mut()) = 12.;
         assert_eq!(x.y.b, 12.0);
+    }
+
+    #[repr(C, packed)]
+    struct Packed {
+        a: u8,
+        b: u16,
+    }
+
+    // Places `Packed` at an even address, so `b` is at an odd one.
+    #[repr(C, align(2))]
+    struct PackedAtEven {
+        p: Packed,
+    }
+
+    // Places `Packed` at an odd address, so `b` is at an even one.
+    #[repr(C, align(2))]
+    struct PackedAtOdd {
+        pad: u8,
+        p: Packed,
+    }
+
+    #[test]
+    fn test_preserves_alignment() {
+        #[allow(dead_code)]
+        #[repr(C, packed(2))]
+        struct Packed2 {
+            a: u16,
+            b: u16,
+            c: u32,
+        }
+
+        assert!(offset_of!(Foo => b).preserves_alignment());
+        assert!(offset_of!(Bar => y: Foo => b).preserves_alignment());
+        assert!(offset_of!(Packed => a).preserves_alignment());
+        assert!(!offset_of!(Packed => b).preserves_alignment());
+        assert!(offset_of!(Packed2 => b).preserves_alignment());
+        // Offset 4 is a multiple of 4, but `Packed2` is only 2-aligned.
+        assert!(!offset_of!(Packed2 => c).preserves_alignment());
+        // `PackedAtEven` is 2-aligned, but `b` is at offset 1.
+        assert!(!offset_of!(PackedAtEven => p: Packed => b).preserves_alignment());
+        // `Packed => b` does not preserve alignment, but this sum does.
+        assert!(offset_of!(PackedAtOdd => p: Packed => b).preserves_alignment());
+    }
+
+    #[test]
+    fn test_packed_aligned() {
+        let mut x = PackedAtOdd {
+            pad: 0,
+            p: Packed { a: 1, b: 2 },
+        };
+        let packed_b = offset_of!(Packed => b);
+        assert_eq!(*packed_b.apply(&x.p), 2);
+        *packed_b.apply_mut(&mut x.p) = 3;
+        let b = x.p.b;
+        assert_eq!(b, 3);
+        assert_eq!((x.pad, x.p.a), (0, 1));
+    }
+
+    #[test]
+    #[should_panic(expected = "misaligned reference")]
+    fn test_packed_misaligned() {
+        let x = PackedAtEven {
+            p: Packed { a: 1, b: 2 },
+        };
+        offset_of!(Packed => b).apply(&x.p);
+    }
+
+    #[test]
+    #[should_panic(expected = "misaligned reference")]
+    fn test_packed_misaligned_mut() {
+        let mut x = PackedAtEven {
+            p: Packed { a: 1, b: 2 },
+        };
+        offset_of!(Packed => b).apply_mut(&mut x.p);
     }
 }
