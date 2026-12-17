@@ -1,11 +1,10 @@
 #![no_std]
-#![cfg_attr(fieldoffset_assert_in_const_fn, feature(const_panic))]
 // Explicit lifetimes are clearer when we are working with raw pointers,
 // as the compiler will not warn us if we specify lifetime constraints
 // which are too lax.
 #![allow(clippy::needless_lifetimes)]
 
-#[cfg(all(test, fieldoffset_has_alloc))]
+#[cfg(test)]
 extern crate alloc;
 
 use core::fmt;
@@ -70,18 +69,10 @@ pub enum NotPinned {}
 
 impl<T, U> FieldOffset<T, U, NotPinned> {
     // Use MaybeUninit to get a fake T
-    #[cfg(fieldoffset_maybe_uninit)]
     #[inline]
     fn with_uninit_ptr<R, F: FnOnce(*const T) -> R>(f: F) -> R {
         let uninit = mem::MaybeUninit::<T>::uninit();
         f(uninit.as_ptr())
-    }
-
-    // Use a dangling pointer to get a fake T
-    #[cfg(not(fieldoffset_maybe_uninit))]
-    #[inline]
-    fn with_uninit_ptr<R, F: FnOnce(*const T) -> R>(f: F) -> R {
-        f(mem::align_of::<T>() as *const T)
     }
 
     /// Construct a field offset via a lambda which returns a reference
@@ -121,11 +112,7 @@ impl<T, U> FieldOffset<T, U, NotPinned> {
         // obvious errors like returning a reference to a boxed value,
         // which is owned by `T` and so has the correct lifetime, but is not
         // actually a field.
-        #[cfg(fieldoffset_assert_in_const_fn)]
         assert!(offset + mem::size_of::<U>() <= mem::size_of::<T>());
-        // On stable rust, we can still get an assert in debug mode,
-        // relying on the checked overflow behaviour
-        let _ = mem::size_of::<T>() - (offset + mem::size_of::<U>());
 
         FieldOffset(offset, PhantomData)
     }
@@ -185,11 +172,8 @@ impl<T, U, PinFlag> FieldOffset<T, U, PinFlag> {
     /// [`apply`]: #method.apply
     /// [`apply_mut`]: #method.apply_mut
     #[inline]
-    #[allow(clippy::manual_is_multiple_of)] // needs Rust 1.87
     pub const fn preserves_alignment(self) -> bool {
-        // `&` rather than `&&`: short-circuiting is not allowed in a
-        // `const fn` before Rust 1.46.
-        (mem::align_of::<T>() >= mem::align_of::<U>()) & (self.0 % mem::align_of::<U>() == 0)
+        mem::align_of::<T>() >= mem::align_of::<U>() && self.0.is_multiple_of(mem::align_of::<U>())
     }
     /// Get the raw byte offset for this field offset.
     #[inline]
@@ -311,10 +295,9 @@ impl<T, U> FieldOffset<T, U, AllowPin> {
 }
 
 #[inline]
-#[allow(clippy::manual_is_multiple_of)] // needs Rust 1.87
 fn assert_aligned<U>(ptr: *const U) {
     assert!(
-        ptr as usize % mem::align_of::<U>() == 0,
+        ptr.is_aligned(),
         "field offset would produce a misaligned reference"
     );
 }
@@ -544,7 +527,6 @@ mod tests {
         );
     }
 
-    #[cfg(fieldoffset_has_alloc)]
     #[test]
     fn test_pin() {
         use alloc::boxed::Box;
