@@ -57,7 +57,7 @@ pub struct FieldOffset<T, U, PinFlag = NotPinned>(
 
 /// `fn` cannot appear directly in a type that need to be const.
 /// Workaround that with an indirection
-struct PhantomFn<T, U>(fn(T) -> U);
+struct PhantomFn<T, U>(#[allow(dead_code)] fn(T) -> U);
 
 /// Type that can be used in the `PinFlag` parameter of `FieldOffset` to specify that
 /// this projection is valid on Pin types.
@@ -96,7 +96,7 @@ impl<T, U> FieldOffset<T, U, NotPinned> {
     /// must be valid for *any* instance of `T`. For example, returning a pointer
     /// to a field from an enum with multiple variants will produce a `FieldOffset`
     /// which is unsafe to use.
-    pub unsafe fn new<F: for<'a> FnOnce(*const T) -> *const U>(f: F) -> Self {
+    pub unsafe fn new<F: FnOnce(*const T) -> *const U>(f: F) -> Self {
         let offset = Self::with_uninit_ptr(|base_ptr| {
             let field_ptr = f(base_ptr);
             (field_ptr as usize).wrapping_sub(base_ptr as usize)
