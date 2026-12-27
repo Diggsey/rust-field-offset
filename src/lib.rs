@@ -24,39 +24,57 @@ pub extern crate memoffset as __memoffset; // `pub` for macro availability
 pub struct FieldOffset<T, U, PinFlag = NotPinned>(
     /// Offset in bytes of the field within the struct
     usize,
-    /// A pointer-to-member can be thought of as a function from
-    /// `&T` to `&U` with matching lifetimes
+    /// `FieldOffset` is invariant in both `T` and `U`: `apply_mut` writes
+    /// through a `&mut U` into a `T`, so changing either lifetime would let
+    /// safe code store a reference that outlives its referent.
     ///
+    /// `U` cannot be shortened:
+    /// ```compile_fail
+    /// use field_offset::FieldOffset;
+    /// struct Foo(&'static str);
+    /// fn test<'a>(of: FieldOffset<Foo, &'static str>) -> FieldOffset<Foo, &'a str> {
+    ///     of
+    /// }
+    /// ```
+    /// `U` cannot be lengthened:
     /// ```compile_fail
     /// use field_offset::FieldOffset;
     /// struct Foo<'a>(&'a str);
-    /// fn test<'a>(foo: &Foo<'a>, of: FieldOffset<Foo<'static>, &'static str>) -> &'static str {
-    ///     let of2 : FieldOffset<Foo<'a>, &'static str> = of; // This must not compile
-    ///     of2.apply(foo)
+    /// fn test<'a>(of: FieldOffset<Foo<'a>, &'a str>) -> FieldOffset<Foo<'a>, &'static str> {
+    ///     of
     /// }
     /// ```
-    /// That should compile:
+    /// `T` cannot be shortened:
+    /// ```compile_fail
+    /// use field_offset::FieldOffset;
+    /// struct Foo<'a>(&'a str);
+    /// fn test<'a>(of: FieldOffset<Foo<'static>, &'static str>) -> FieldOffset<Foo<'a>, &'static str> {
+    ///     of
+    /// }
+    /// ```
+    /// `T` cannot be lengthened:
+    /// ```compile_fail
+    /// use field_offset::FieldOffset;
+    /// struct Foo<'a>(&'a str);
+    /// fn test<'a>(of: FieldOffset<Foo<'a>, &'a str>) -> FieldOffset<Foo<'static>, &'a str> {
+    ///     of
+    /// }
+    /// ```
+    /// Matching lifetimes work as expected:
     /// ```
     /// use field_offset::FieldOffset;
-    /// struct Foo<'a>(&'a str, &'static str);
-    /// fn test<'a>(foo: &'a Foo<'static>, of: FieldOffset<Foo, &'static str>) -> &'a str {
-    ///     let of2 : FieldOffset<Foo<'static>, &'static str> = of;
-    ///     of.apply(foo)
-    /// }
-    /// fn test2(foo: &Foo<'static>, of: FieldOffset<Foo, &'static str>) -> &'static str {
-    ///     let of2 : FieldOffset<Foo<'static>, &'static str> = of;
-    ///     of.apply(foo)
-    /// }
-    /// fn test3<'a>(foo: &'a Foo, of: FieldOffset<Foo<'a>, &'a str>) -> &'a str {
+    /// struct Foo<'a>(&'a str);
+    /// fn test<'a>(foo: &'a Foo, of: FieldOffset<Foo<'a>, &'a str>) -> &'a str {
     ///     of.apply(foo)
     /// }
     /// ```
     PhantomData<(PhantomFn<T, U>, PinFlag)>,
 );
 
-/// `fn` cannot appear directly in a type that need to be const.
-/// Workaround that with an indirection
-struct PhantomFn<T, U>(#[allow(dead_code)] fn(T) -> U);
+/// Makes `FieldOffset` invariant in `T` and `U`, while keeping it `Send`,
+/// `Sync` and `Unpin` whatever they are. `fn` cannot appear directly in a
+/// type that needs to be const, hence the indirection.
+struct PhantomFn<T, U>(#[allow(dead_code)] fn(T, U) -> (T, U));
 
 /// Type that can be used in the `PinFlag` parameter of `FieldOffset` to specify that
 /// this projection is valid on Pin types.
@@ -453,6 +471,16 @@ mod tests {
             *y = 42.0;
         }
         assert_eq!(x.b, 42.0);
+    }
+
+    #[test]
+    fn test_auto_traits() {
+        use crate::FieldOffset;
+        use core::cell::Cell;
+        use core::marker::PhantomPinned;
+        fn assert_auto_traits<X: Send + Sync + Unpin>() {}
+        assert_auto_traits::<FieldOffset<Cell<u8>, Cell<u8>>>();
+        assert_auto_traits::<FieldOffset<PhantomPinned, PhantomPinned>>();
     }
 
     #[test]
